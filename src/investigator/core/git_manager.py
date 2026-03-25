@@ -22,6 +22,8 @@ class GitRepositoryManager:
         self.bitbucket_username = os.getenv('BITBUCKET_USERNAME')
         self.bitbucket_app_password = os.getenv('BITBUCKET_APP_PASSWORD')
         self.azure_devops_pat = os.getenv('AZURE_DEVOPS_PAT')
+        self.gitea_token = os.getenv('GITEA_TOKEN')
+        self.gitea_url = os.getenv('GITEA_URL')
 
         if self.github_token:
             self.logger.debug("GitHub token found in environment")
@@ -33,6 +35,8 @@ class GitRepositoryManager:
             self.logger.debug("Bitbucket credentials found in environment")
         if self.azure_devops_pat:
             self.logger.debug("Azure DevOps PAT found in environment")
+        if self.gitea_token:
+            self.logger.debug("Gitea token found in environment")
     
     def _is_codecommit_url(self, url: str) -> bool:
         """
@@ -59,6 +63,21 @@ class GitRepositoryManager:
         parsed = urlparse(url)
         hostname = parsed.hostname or ''
         return 'gitlab.com' in url or 'gitlab.' in hostname
+
+    def _is_gitea_url(self, url: str) -> bool:
+        """
+        Check if a URL points to the configured Gitea instance.
+
+        Args:
+            url: Repository URL to check
+
+        Returns:
+            True if URL hostname matches the configured GITEA_URL hostname
+        """
+        if not self.gitea_url:
+            return False
+        gitea_hostname = urlparse(self.gitea_url).hostname or ''
+        return gitea_hostname != '' and gitea_hostname == (urlparse(url).hostname or '')
 
     def _is_bitbucket_url(self, url: str) -> bool:
         """
@@ -276,6 +295,28 @@ class GitRepositoryManager:
             ))
 
             self.logger.debug("Added GitLab token authentication to repository URL")
+            return auth_url
+
+        # Handle Gitea repositories
+        if self._is_gitea_url(repo_location):
+            if not self.gitea_token:
+                self.logger.warning("Gitea URL detected but token not available")
+                return repo_location
+
+            auth_netloc = f"oauth2:{self.gitea_token}@{parsed.hostname}"
+            if parsed.port:
+                auth_netloc += f":{parsed.port}"
+
+            auth_url = urlunparse((
+                parsed.scheme,
+                auth_netloc,
+                parsed.path,
+                parsed.params,
+                parsed.query,
+                parsed.fragment
+            ))
+
+            self.logger.debug("Added Gitea token authentication to repository URL")
             return auth_url
 
         # Handle Bitbucket repositories
@@ -638,6 +679,20 @@ class GitRepositoryManager:
                                 cwd=repo_dir,
                                 check=True
                             )
+                    # Check if it's Gitea
+                    elif self._is_gitea_url(current_url) and self.gitea_token:
+                        parsed = urlparse(current_url)
+                        auth_netloc = f"oauth2:{self.gitea_token}@{parsed.hostname}"
+                        if parsed.port:
+                            auth_netloc += f":{parsed.port}"
+                        auth_url = urlunparse((parsed.scheme, auth_netloc, parsed.path,
+                                               parsed.params, parsed.query, parsed.fragment))
+                        self.logger.info("Updating remote URL with Gitea token for push")
+                        subprocess.run(
+                            ["git", "remote", "set-url", "origin", auth_url],
+                            cwd=repo_dir,
+                            check=True
+                        )
                     else:
                         self.logger.warning("No credentials available for this repository type")
                 else:
